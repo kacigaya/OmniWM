@@ -1,0 +1,117 @@
+name: Intel build
+
+on:
+  push:
+    branches: [intel-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intel-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build OmniWM for x86_64
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-swift
+      - name: Read Ghostty pins
+        id: pins
+        run: |
+          set -euo pipefail
+          grep -E '^OMNIWM_GHOSTTY_(SOURCE_COMMIT|ZIG_VERSION)=' Scripts/dev-tools.env \
+            | sed -E 's/^OMNIWM_GHOSTTY_SOURCE_COMMIT=/commit=/; s/^OMNIWM_GHOSTTY_ZIG_VERSION=/zig=/' >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: ghostty-cache
+        with:
+          path: Frameworks/GhosttyKit.xcframework
+          key: ghosttykit-x86_64-${{ steps.pins.outputs.commit }}-zig-${{ steps.pins.outputs.zig }}-v1
+      - name: Install Ghostty build tools
+        if: steps.ghostty-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          command -v msgfmt >/dev/null || brew install gettext
+          xcodebuild -downloadComponent metalToolchain
+      - name: Build GhosttyKit for x86_64
+        if: steps.ghostty-cache.outputs.cache-hit != 'true'
+        env:
+          GHOSTTY_COMMIT: ${{ steps.pins.outputs.commit }}
+          ZIG_VERSION: ${{ steps.pins.outputs.zig }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ghostty"
+          mkdir -p "$work/zig"
+          read -r url sha < <(curl -fsSL https://ziglang.org/download/index.json \
+            | python3 -c 'import json,os,sys; r=json.load(sys.stdin)[os.environ["ZIG_VERSION"]]["aarch64-macos"]; print(r["tarball"], r["shasum"])')
+          curl -fsSL "$url" -o "$work/zig.tar.xz"
+          echo "$sha  $work/zig.tar.xz" | shasum -a 256 -c -
+          tar -xJf "$work/zig.tar.xz" -C "$work/zig" --strip-components=1
+          git init -q "$work/source"
+          git -C "$work/source" remote add origin https://github.com/ghostty-org/ghostty.git
+          git -C "$work/source" fetch -q --depth=1 origin "$GHOSTTY_COMMIT"
+          git -C "$work/source" checkout -q FETCH_HEAD
+          (cd "$work/source" && "$work/zig/zig" build -Doptimize=ReleaseFast -Demit-macos-app=false -Dxcframework-target=universal)
+          built="$work/source/macos/GhosttyKit.xcframework"
+          universal="$(find "$built" -name 'libghostty-internal.a' | head -n 1)"
+          out=Frameworks/GhosttyKit.xcframework
+          rm -rf "$out"
+          mkdir -p "$out/macos-x86_64/Headers"
+          lipo "$universal" -thin x86_64 -output "$out/macos-x86_64/libghostty-internal.a"
+          cp "$work/source/include/ghostty.h" "$work/source/include/module.modulemap" "$out/macos-x86_64/Headers/"
+          cat > "$out/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>AvailableLibraries</key>
+            <array>
+              <dict>
+                <key>BinaryPath</key><string>libghostty-internal.a</string>
+                <key>HeadersPath</key><string>Headers</string>
+                <key>LibraryIdentifier</key><string>macos-x86_64</string>
+                <key>LibraryPath</key><string>libghostty-internal.a</string>
+                <key>SupportedArchitectures</key><array><string>x86_64</string></array>
+                <key>SupportedPlatform</key><string>macos</string>
+              </dict>
+            </array>
+            <key>CFBundlePackageType</key><string>XFWK</string>
+            <key>XCFrameworkFormatVersion</key><string>1.0</string>
+          </dict>
+          </plist>
+          PLIST
+          plutil -lint "$out/Info.plist"
+      - name: Pin the x86_64 Ghostty archive
+        run: |
+          set -euo pipefail
+          sha="$(shasum -a 256 Frameworks/GhosttyKit.xcframework/macos-x86_64/libghostty-internal.a | cut -d ' ' -f 1)"
+          sed -i '' "s/^OMNIWM_GHOSTTY_ARCHIVE_SHA256=.*/OMNIWM_GHOSTTY_ARCHIVE_SHA256=$sha/" Scripts/build-metadata.env
+          ./Scripts/ghostty-preflight.sh verify
+      - name: Build and package the x86_64 app
+        env:
+          OMNIWM_SKIP_RELEASE_CHECK: "1"
+        run: Scripts/package-app.sh release dev
+      - name: Create DMG
+        id: dmg
+        run: |
+          set -euo pipefail
+          version="$(plutil -extract CFBundleShortVersionString raw Info.plist)"
+          dmg="dist/OmniWM-$version-$(git rev-parse --short HEAD)-x86_64.dmg"
+          stage="$RUNNER_TEMP/dmg"
+          mkdir -p "$stage"
+          cp -R dist/OmniWM.app "$stage/"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname OmniWM -srcfolder "$stage" -ov -format UDZO "$dmg"
+          echo "path=$dmg" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: OmniWM-x86_64
+          path: ${{ steps.dmg.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0

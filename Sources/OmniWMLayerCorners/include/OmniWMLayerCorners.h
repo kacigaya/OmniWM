@@ -6,6 +6,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+#ifndef NS_SWIFT_MAIN_ACTOR
+#define NS_SWIFT_MAIN_ACTOR __attribute__((swift_attr("@MainActor")))
+#endif
+
 typedef struct CACornerRadii {
     CGSize topLeft;
     CGSize topRight;

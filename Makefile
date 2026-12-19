@@ -59,7 +59,7 @@ lint-fix: check-tool-versions
 
 build:
 	./Scripts/ghostty-preflight.sh verify
-	$(SWIFT_WITH_GHOSTTY) "$(SWIFT)" build --arch arm64
+	$(SWIFT_WITH_GHOSTTY) "$(SWIFT)" build --arch x86_64
 
 run: dev-install
 
