@@ -59,7 +59,8 @@ jobs:
           git -C "$work/source" checkout -q FETCH_HEAD
           (cd "$work/source" && "$work/zig/zig" build -Doptimize=ReleaseFast -Demit-macos-app=false -Dxcframework-target=universal)
           built="$work/source/macos/GhosttyKit.xcframework"
-          universal="$(find "$built" -name 'libghostty-internal.a' | head -n 1)"
+          find "$built" -type f
+          universal="$(find "$built" -name '*.a' | head -n 1)"
           out=Frameworks/GhosttyKit.xcframework
           rm -rf "$out"
           mkdir -p "$out/macos-x86_64/Headers"
